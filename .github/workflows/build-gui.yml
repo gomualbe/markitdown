@@ -1,0 +1,131 @@
+name: Build GUI installers
+
+# Builds the MarkItDown desktop app for macOS and Windows.
+# Run it from the Actions tab (Run workflow), or push a tag like `gui-v0.1.6`
+# to also attach the installers to a GitHub Release.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "gui-v*"
+
+env:
+  MARKITDOWN_EXTRAS: "pptx,docx,xlsx,xls,pdf,outlook,audio-transcription,youtube-transcription"
+  SMOKE_FILE: "packages/markitdown/tests/test_files/test.docx"
+
+jobs:
+  macos:
+    name: macOS (.dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip wheel
+          python -m pip install "packages/markitdown[${MARKITDOWN_EXTRAS}]"
+          python -m pip install -r gui/requirements.txt
+
+      - name: Generate icons
+        run: python gui/packaging/make_icons.py
+
+      - name: Build app
+        working-directory: gui
+        run: |
+          pyinstaller --noconfirm --clean \
+            --workpath build/pyi --distpath dist \
+            packaging/markitdown_gui.spec
+
+      - name: Smoke test (packaged binary)
+        run: |
+          ./gui/dist/MarkItDown.app/Contents/MacOS/MarkItDown --selftest "$SMOKE_FILE"
+
+      - name: Create DMG
+        working-directory: gui
+        run: |
+          VERSION=$(python -c 'import markitdown; print(markitdown.__version__)')
+          STAGING=$(mktemp -d)
+          cp -R dist/MarkItDown.app "$STAGING/"
+          ln -s /Applications "$STAGING/Applications"
+          hdiutil create -volname "MarkItDown" -srcfolder "$STAGING" \
+            -ov -format UDZO "dist/MarkItDown-${VERSION}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MarkItDown-macOS
+          path: gui/dist/*.dmg
+
+  windows:
+    name: Windows (installer)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip wheel
+          python -m pip install "packages/markitdown[${env:MARKITDOWN_EXTRAS}]"
+          python -m pip install -r gui/requirements.txt
+
+      - name: Generate icons
+        run: python gui/packaging/make_icons.py
+
+      - name: Build app
+        working-directory: gui
+        run: pyinstaller --noconfirm --clean --workpath build/pyi --distpath dist packaging/markitdown_gui.spec
+
+      - name: Smoke test (packaged binary)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath ".\gui\dist\MarkItDown\MarkItDown.exe" `
+            -ArgumentList '--selftest', "$env:SMOKE_FILE" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+
+      - name: Build installer (Inno Setup)
+        working-directory: gui
+        shell: pwsh
+        run: |
+          $Version = (python -c "import markitdown; print(markitdown.__version__)").Trim()
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$Version" packaging\installer_windows.iss
+
+      - name: Portable ZIP
+        working-directory: gui
+        shell: pwsh
+        run: |
+          $Version = (python -c "import markitdown; print(markitdown.__version__)").Trim()
+          Compress-Archive -Path dist\MarkItDown\* -DestinationPath "dist\MarkItDown-$Version-windows-portable.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MarkItDown-Windows
+          path: |
+            gui/dist/*.exe
+            gui/dist/*-windows-portable.zip
+
+  release:
+    name: Attach to Release
+    if: startsWith(github.ref, 'refs/tags/gui-v')
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*

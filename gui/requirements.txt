@@ -1,0 +1,17 @@
+# Dependencies needed to BUILD the MarkItDown desktop app.
+# (The built app is self-contained — end users install nothing.)
+#
+# MarkItDown itself is installed from this repository by the build scripts, with
+# the offline converters enabled:
+#
+#   pip install "<repo>/packages/markitdown[pptx,docx,xlsx,xls,pdf,outlook,audio-transcription,youtube-transcription]"
+#
+# The packages below are the build-only tooling:
+
+pyinstaller>=6.6
+pillow>=10.0
+
+# Optional: native drag-and-drop when running from source. It is intentionally
+# NOT bundled into the shipped app, because its native tkdnd library is
+# unreliable inside frozen Tcl/Tk builds (the app falls back to the file picker).
+#   pip install tkinterdnd2
